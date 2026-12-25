@@ -2,13 +2,11 @@
 # Render turnserver.conf from the environment: TURN_SHARED_SECRET, TURN_HOST and,
 # during a rotation, TURN_SHARED_SECRET_PREVIOUS. TURN_EXTERNAL_IP (PUBLIC/PRIVATE) for a
 # host behind 1:1 NAT (most cloud servers) or a home router: coturn then hands out the
-# public address. On a home network beside Nova (behind the same router):
-#   TURN_ALLOWED_PEER_IP  the Nova server's LAN address(es), comma separated: the one
-#                         private address the relay may send audio to (all others stay
-#                         refused, see the template);
-#   TURN_MIN_PORT/MAX_PORT the relay's port range (default 49152-65535), small enough to
-#                         forward and clear of the ports the Nova server uses itself;
-#   TURN_TLS_PORT         TURN over TLS (default 443; 5349 when 443 is taken, e.g. by a proxy).
+# public address. Optional:
+#   TURN_MIN_PORT/MAX_PORT the relay's port range (default 49152-65535); behind a home router,
+#                         one small enough to forward;
+#   TURN_TLS_PORT         TURN over TLS (default 5349). The platform tells stations its own
+#                         TURN_TLS_PORT, so the two must be the same (./setup.sh turn asks it).
 set -eu
 : "${TURN_SHARED_SECRET:?set TURN_SHARED_SECRET}"
 : "${TURN_HOST:?set TURN_HOST}"
@@ -24,7 +22,7 @@ else
 fi
 TURN_MIN_PORT=${TURN_MIN_PORT:-49152}
 TURN_MAX_PORT=${TURN_MAX_PORT:-65535}
-TURN_TLS_PORT=${TURN_TLS_PORT:-443}
+TURN_TLS_PORT=${TURN_TLS_PORT:-5349}
 for p in "$TURN_MIN_PORT" "$TURN_MAX_PORT" "$TURN_TLS_PORT"; do
   case "$p" in ''|*[!0-9]*) echo "render-config: ports must be numbers (got '$p')" >&2; exit 1 ;; esac
 done
@@ -40,9 +38,7 @@ sed -e "s|\${TURN_SHARED_SECRET}|${TURN_SHARED_SECRET}|" \
     -e "s|\${TURN_MAX_PORT}|${TURN_MAX_PORT}|" \
     -e "s|\${TURN_TLS_PORT}|${TURN_TLS_PORT}|" \
     -e "s|\${TURN_HOST}|${TURN_HOST}|g" "$here/turnserver.conf.template" > "${1:-/etc/coturn/turnserver.conf}"
-# The Nova server beside it on the same private network: allowed, before every private
-# range the template refuses (coturn lets allowed-peer-ip win over denied-peer-ip).
-out=${1:-/etc/coturn/turnserver.conf}
-for ip in $(printf '%s' "${TURN_ALLOWED_PEER_IP:-}" | tr ',' ' '); do
-  printf 'allowed-peer-ip=%s\n' "$ip" >> "$out"
-done
+# No station's address is ever needed here: a presenter and a station each hold an address on
+# the relay and meet there, wherever the station is. (coturn allows TURN_EXTERNAL_IP's private
+# half, its own, by itself.) A station's private address refused in the log, 403 Forbidden IP,
+# is only a browser trying every address it was given.

@@ -4,7 +4,7 @@
 #
 #   cp ../../.env.example .env   # TURN_SHARED_SECRET, TURN_HOST, API_BASE, TURN_USAGE_TOKEN
 #   docker compose up -d
-# Firewall: UDP/TCP 3478, TCP 443, UDP 49152-65535.
+# Firewall: UDP/TCP 3478, TCP 5349 (TURN_TLS_PORT), UDP 49152-65535.
 name: nova-turn
 
 services:

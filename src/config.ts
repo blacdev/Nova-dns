@@ -23,6 +23,9 @@ export interface Config {
   /** The secret coturn also accepts during a rotation (not used to sign). */
   turnSharedSecretPrevious: string;
   turnHost: string;
+  /** The TCP port coturn takes TURN over TLS on (TURN_TLS_PORT, 5349 by default). Set here
+   *  only: stations are told it (/v1/ice-servers) and the relay's setup asks for it. */
+  turnTlsPort: number;
   turnUsageToken: string;
   /** The tunnel's edge (Nova's docs/TUNNEL.md): its public address. A station reached
    *  through it is pointed here (A/AAAA). "" when the platform runs no edge: then stations
@@ -70,6 +73,11 @@ function env(name: string, fallback?: string): string {
 }
 
 const list = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
+const port = (name: string, fallback: string) => {
+  const v = env(name, fallback);
+  if (!/^\d{1,5}$/.test(v) || Number(v) < 1 || Number(v) > 65535) throw new Error(`${name} must be a port, e.g. ${fallback}`);
+  return Number(v);
+};
 const ports = (v: string) => {
   const found = list(v).map(Number);
   if (!found.length || found.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) throw new Error("EDGE_PORTS must be ports, comma separated, e.g. 443,25433");
@@ -120,6 +128,7 @@ export function loadConfig(): Config {
     turnSharedSecret: env("TURN_SHARED_SECRET"),
     turnSharedSecretPrevious: env("TURN_SHARED_SECRET_PREVIOUS", ""),
     turnHost: env("TURN_HOST", `turn.${rootDomain}`),
+    turnTlsPort: port("TURN_TLS_PORT", "5349"),
     turnUsageToken: env("TURN_USAGE_TOKEN", ""),
     edgeIp: env("EDGE_IP", ""),
     edgeHost: env("EDGE_HOST", `edge.${rootDomain}:443`),

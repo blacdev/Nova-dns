@@ -91,6 +91,33 @@ describe("3.2 DNS update", () => {
     expect(row).toEqual({ last_ip: "2001:db8::5", last_port: 25433, online: true });
   });
 
+  it("a station on the platform's own network is given the platform's public address, never the router's private one", async () => {
+    let found = ["10.10.0.182", "8.8.4.4"];
+    const q = platform(db, { allowPrivateProbe: false, edgeIp: "8.8.8.8" });
+    const asked: string[] = [];
+    const home = buildApi({ ...q.deps, lookup: async (n) => { asked.push(n); return found; } });
+    const s = await registered("homefm");
+    const beat = (body: object, from: string) => home.inject({ method: "POST", url: "/v1/ddns/update", payload: { port: 25433, ...body },
+      headers: { authorization: `Bearer ${s.studio_token}` }, remoteAddress: from });
+    const lastIp = async () => (await db.query("SELECT last_ip FROM studios st JOIN subdomains s ON s.id = st.subdomain_id WHERE s.label = 'homefm'")).rows[0].last_ip;
+
+    expect((await beat({}, "10.10.0.1")).json()).toMatchObject({ ip: "8.8.4.4", via: "direct", dns_status: "propagated" });
+    expect(asked).toEqual(["api.example.test"]);
+    expect(q.provider.get("homefm.example.test", "A")).toEqual(["8.8.4.4"]);
+    expect(await lastIp()).toBe("8.8.4.4");
+    // Any other station keeps the address it came from, and nothing is looked up.
+    expect((await beat({}, "1.1.1.1")).json().ip).toBe("1.1.1.1");
+    expect(asked).toHaveLength(1);
+    // Nothing public known: no address is made up, the name stays as it was, the edge still works.
+    found = ["10.10.0.182"];
+    expect((await beat({}, "10.10.0.1")).json()).toMatchObject({ ip: null, dns_status: "pending", changed: false });
+    expect(q.provider.get("homefm.example.test", "A")).toEqual(["1.1.1.1"]);
+    expect(await lastIp()).toBeNull();
+    expect((await beat({ via: "tunnel" }, "10.10.0.1")).json()).toMatchObject({ ip: null, via: "tunnel", dns_status: "propagated" });
+    expect(q.provider.get("homefm.example.test", "A")).toEqual(["8.8.8.8"]);
+    await home.close();
+  });
+
   it("reports pending when the provider fails, and retries later", async () => {
     const s = await registered("flakyfm");
     p.provider.failNext = 10;
@@ -165,11 +192,21 @@ describe("3.5 ICE servers", () => {
     expect(r.ttl_seconds).toBe(21600);
     expect(r.ice_servers[0]).toEqual({ urls: ["stun:turn.example.test:3478"] });
     const turn = r.ice_servers[1];
-    expect(turn.urls).toEqual(["turn:turn.example.test:3478?transport=udp", "turns:turn.example.test:443?transport=tcp"]);
+    expect(turn.urls).toEqual(["turn:turn.example.test:3478?transport=udp", "turns:turn.example.test:5349?transport=tcp"]);
     const [expiry, studioId] = turn.username.split(":");
     expect(studioId).toBe(s.studio_id);
     expect(Number(expiry) - Date.now() / 1000).toBeGreaterThan(21590);
     expect(turn.credential).toBe(createHmac("sha1", "turn-secret").update(turn.username).digest("base64"));
+  });
+
+  it("names the TLS port the platform is set to, and tells the relay's setup the same one", async () => {
+    const moved = buildApi(platform(db, { turnTlsPort: 7443 }).deps);
+    const s = await registered("tlsfm");
+    const on = (url: string, token: string) => moved.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
+    expect((await on("/v1/ice-servers", s.studio_token)).json().ice_servers[1].urls[1]).toBe("turns:turn.example.test:7443?transport=tcp");
+    expect((await on("/internal/turn/config", "edge-token")).statusCode).toBe(401);
+    expect((await on("/internal/turn/config", "usage-token")).json()).toEqual({ tls_port: 7443, host: "turn.example.test" });
+    await moved.close();
   });
 });
 

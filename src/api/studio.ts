@@ -15,7 +15,7 @@ import { ApiError, badRequest, forbidden, notFound, tooMany, unauthorized } from
 import { hit, LIMITS } from "../lib/limits.js";
 import { fqdnOf, normaliseLabel } from "../lib/names.js";
 import { canonicalCode, dummyHash, newToken, tokenHash, turnCredential, verifySecret } from "../lib/secrets.js";
-import { isPublicAddress } from "../lib/net.js";
+import { isPublicAddress, publicLookup } from "../lib/net.js";
 import type { Config } from "../config.js";
 
 export const TOKEN_DAYS = 30;
@@ -37,6 +37,8 @@ export interface Deps {
   metrics: Metrics;
   /** Payment providers' APIs (tests replace the network). */
   fetch?: typeof fetch;
+  /** A name's addresses as the internet sees them (tests replace it). */
+  lookup?: (name: string) => Promise<string[]>;
 }
 
 export class Metrics {
@@ -121,12 +123,28 @@ export async function studioFor(d: Deps, authorization: string | undefined): Pro
 
 // ---------------------------------------------------------------- 3.2 DNS update / heartbeat
 
+/**
+ * The address a station is reached at, from the address its request came from. A station on
+ * the platform's own network reaches it through their shared router, and arrives from a
+ * private address (the router's, 10.x): nobody outside can use that one. Behind the same
+ * router the station's public address is the platform's own, which api.ROOT_DOMAIN's public
+ * DNS record names. null when that does not say: never a private address.
+ */
+export async function publicSource(d: Deps, ip: string): Promise<string | null> {
+  if (isPublicAddress(ip) || d.config.allowPrivateProbe) return ip;
+  const found = await (d.lookup ?? publicLookup)(`api.${d.config.rootDomain}`).catch(() => [] as string[]);
+  const open = found.filter(isPublicAddress);
+  return open.find((a) => isIP(a) === 4) ?? open[0] ?? null;
+}
+
 export async function ddnsUpdate(d: Deps, s: Studio, body: Record<string, unknown>, sourceIp: string) {
   const override = body.ip_override;
-  let ip = sourceIp.replace(/^::ffff:/, "");
+  let ip: string | null;
   if (override !== null && override !== undefined && override !== "") {
     if (typeof override !== "string" || !isIP(override)) throw badRequest("ip_override must be an IP address");
     ip = override;
+  } else {
+    ip = await publicSource(d, sourceIp.replace(/^::ffff:/, ""));
   }
   const port = Number(body.port ?? 25433);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw badRequest("port must be 1-65535");
@@ -135,7 +153,9 @@ export async function ddnsUpdate(d: Deps, s: Studio, body: Record<string, unknow
   const asked = body.via ?? "direct";
   if (asked !== "direct" && asked !== "tunnel") throw badRequest('via must be "direct" or "tunnel"');
   const via = asked === "tunnel" && d.config.edgeIp ? "tunnel" : "direct";
-  const set = await d.dns.pointAt(s.fqdn, via === "tunnel" ? d.config.edgeIp : ip);
+  const target = via === "tunnel" ? d.config.edgeIp : ip;
+  // No public address known: the name is left as it is ("pending"), and the next heartbeat tries again.
+  const set = target ? await d.dns.pointAt(s.fqdn, target) : { changed: false, ok: false };
   if (set.changed) d.metrics.add("dns_updates_total");
   await d.db.query("UPDATE studios SET last_ip = $2, last_port = $3, last_seen_at = now(), online = true, via = $4 WHERE id = $1",
     [s.studioId, ip, port, via]);
@@ -289,7 +309,7 @@ export function iceServers(d: Deps, s: Studio) {
   return {
     ice_servers: [
       { urls: [`stun:${host}:3478`] },
-      { urls: [`turn:${host}:3478?transport=udp`, `turns:${host}:443?transport=tcp`], username, credential },
+      { urls: [`turn:${host}:3478?transport=udp`, `turns:${host}:${d.config.turnTlsPort}?transport=tcp`], username, credential },
     ],
     ttl_seconds: ICE_TTL,
   };

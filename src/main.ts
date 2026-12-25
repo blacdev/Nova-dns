@@ -1,5 +1,5 @@
 /**
- * One program, several roles: `node dist/main.js <migrate | api | dashboard | worker | all | turn-usage>`.
+ * One program, several roles: `node dist/main.js <migrate | api | dashboard | worker | all | turn-usage | turn-check>`.
  * Docker Compose runs api, dashboard and worker as separate services; `all` is for
  * development on one machine.
  */
@@ -35,6 +35,14 @@ async function main() {
   }
   const config = loadConfig();
   if (config.acmeCaBundle && !config.acmeCaBundle.includes("BEGIN")) config.acmeCaBundle = readFileSync(config.acmeCaBundle, "utf8");
+  if (role === "turn-check") {
+    // For ./setup.sh check: one line each, "ok" or "bad" first; the exit code says whether all is well.
+    const { checkRelay } = await import("./turn/check.js");
+    const lines = await checkRelay({ host: config.turnHost, secret: config.turnSharedSecret, tlsPort: config.turnTlsPort });
+    for (const l of lines) console.log(`${l.ok ? "ok" : "bad"} ${l.text}`);
+    process.exitCode = lines.every((l) => l.ok) ? 0 : 1;
+    return;
+  }
   const db: Db = connect(config.databaseUrl);
   const applied = await migrate(db);
   if (applied.length) console.log(`migrations applied: ${applied.join(", ")}`);
