@@ -58,6 +58,14 @@ export function buildApi(d: Deps): FastifyInstance {
     return studio.recordTurnUsage(d, body(req));
   });
 
+  // The relay's setup asks which port TURN over TLS is on: the platform is the one place it
+  // is set (TURN_TLS_PORT), so coturn and what stations are told never differ.
+  app.get("/internal/turn/config", async (req) => {
+    const given = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
+    if (!d.config.turnUsageToken || !sameString(given, d.config.turnUsageToken)) throw unauthorized("Not allowed.", "forbidden");
+    return { tls_port: d.config.turnTlsPort, host: d.config.turnHost };
+  });
+
   // The coturn host fetches turn.<root>'s certificate, the tunnel's edge edge.<root>'s
   // (both issued by the worker), each with its own token.
   const platformCert = async (name: "turn" | "edge", token: string, req: FastifyRequest, reply: FastifyReply) => {

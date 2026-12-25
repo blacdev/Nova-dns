@@ -9,7 +9,7 @@
  * and holding the page's permission (rbac.ts).
  */
 
-import { Resolver } from "node:dns/promises";
+import { publicLookup } from "../lib/net.js";
 import { readFileSync } from "node:fs";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { billingState } from "../billing/billing.js";
@@ -36,14 +36,6 @@ function cloudflareGuide(rootDomain: string): Html {
   } catch {
     return panel({}, html`<p class="dim">The guide (docs/cloudflare-setup.md) is not on this machine. It is in the project's repository.</p>`);
   }
-}
-
-/** A and AAAA records as the public internet sees them (not this machine's own resolver). */
-async function publicLookup(name: string): Promise<string[]> {
-  const r = new Resolver({ timeout: 3000, tries: 1 });
-  r.setServers(["1.1.1.1", "8.8.8.8"]);
-  const found = await Promise.all([r.resolve4(name).catch(() => [] as string[]), r.resolve6(name).catch(() => [] as string[])]);
-  return found.flat();
 }
 
 /** The first part of audit actions ("user.login"): the Audit log's area filter. */

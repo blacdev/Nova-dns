@@ -163,6 +163,21 @@ ask_ports() { # ask_ports VAR "question" default: ports, comma separated (spaces
     warn "Give ports like: 25433 or 443,25433"
   done
 }
+open_ufw() { # open_ufw RULE...: offer to open ports on this machine's own firewall, when ufw is on
+  # Read from its settings file: "ufw status" needs root, and this must not ask for a password for nothing.
+  command -v ufw >/dev/null 2>&1 && grep -qis '^ENABLED=yes' "${NOVA_UFW_CONF:-/etc/ufw/ufw.conf}" || return 1
+  local OPEN rule as=()
+  [ "$(id -u)" = 0 ] || as=(sudo)
+  bold "This machine's firewall (ufw) is on"
+  note "It refuses every port not on its list, so the relay needs these: $*"
+  [ "$INPUT_ENDED" = 1 ] && OPEN=no || choose OPEN "Open them now" yes yes no
+  if [ "$OPEN" = yes ]; then
+    for rule in "$@"; do run "${as[@]}" ufw allow "$rule" || warn "ufw did not take $rule: add it yourself."; done
+  else
+    warn "Not opened. Nothing reaches the relay until you run:"
+    for rule in "$@"; do note "  sudo ufw allow $rule"; done
+  fi
+}
 ask_ip() { # ask_ip VAR "question" default: an IPv4 or IPv6 address
   local var=$1
   while :; do
@@ -451,6 +466,25 @@ setup_platform() {
     note "No edge: stations are only reached directly (open port 25433 on their router)."
   fi
 
+  bold "8. The audio relay's TLS port"
+  note "For presenters whose network only lets TCP out. Set here only: stations are told it, and"
+  note "./setup.sh turn asks this platform for it. It goes straight to the relay, never through a"
+  note "proxy, so not 443 where a proxy or Caddy shares the relay's address."
+  local clash
+  while :; do
+    ask_port TURN_TLS_PORT "TCP port for TURN over TLS" "$(old TURN_TLS_PORT 5349)"
+    clash=""
+    [ "$TURN_TLS_PORT" = 443 ] && clash="TCP 443 is $([ "$FRONT" = proxy ] && echo "your proxy's" || echo "Caddy's") on this address"
+    [ -n "$EDGE_IP" ] && [[ ",$EDGE_PORTS," == *",$TURN_TLS_PORT,"* ]] && clash="TCP $TURN_TLS_PORT is one of the edge's"
+    [ -n "$clash" ] || break
+    warn "$clash: right only if the relay has a public address of its own."
+    [ "$INPUT_ENDED" = 1 ] && break
+    local KEEP
+    choose KEEP "Use $TURN_TLS_PORT all the same" no yes no
+    [ "$KEEP" = yes ] && break
+    OLD[TURN_TLS_PORT]=5349
+  done
+
   declare -gA ENV=(
     [ROOT_DOMAIN]=$ROOT_DOMAIN [DASHBOARD_URL]="https://app.$ROOT_DOMAIN"
     [POSTGRES_PASSWORD]=$POSTGRES_PASSWORD
@@ -458,7 +492,7 @@ setup_platform() {
     [DNS_PROVIDER]=$DNS_PROVIDER [CLOUDFLARE_API_TOKEN]=$CLOUDFLARE_API_TOKEN [CLOUDFLARE_ZONE_ID]=$CLOUDFLARE_ZONE_ID
     [ACME_DIRECTORY_URL]=$ACME_DIRECTORY_URL [ACME_EMAIL]=$ACME_EMAIL [CERT_WEEKLY_LIMIT]=$(old CERT_WEEKLY_LIMIT 50)
     [TURN_SHARED_SECRET]=$TURN_SHARED_SECRET [TURN_SHARED_SECRET_PREVIOUS]=$(old TURN_SHARED_SECRET_PREVIOUS)
-    [TURN_HOST]="turn.$ROOT_DOMAIN" [TURN_USAGE_TOKEN]=$TURN_USAGE_TOKEN [API_BASE]="https://api.$ROOT_DOMAIN"
+    [TURN_HOST]="turn.$ROOT_DOMAIN" [TURN_TLS_PORT]=$TURN_TLS_PORT [TURN_USAGE_TOKEN]=$TURN_USAGE_TOKEN [API_BASE]="https://api.$ROOT_DOMAIN"
     [SESSION_SECRET]=$SESSION_SECRET [SMTP_HOST]=$SMTP_HOST [SMTP_PORT]=$SMTP_PORT [SMTP_SECURITY]=$SMTP_SECURITY [SMTP_USER]=$SMTP_USER [SMTP_PASSWORD]=$SMTP_PASSWORD [MAIL_FROM]="$(old MAIL_FROM "Nova <no-reply@$ROOT_DOMAIN>")"
     [ADMIN_EMAILS]=$ADMIN_EMAILS [SUBDOMAIN_LIMIT]=$(old SUBDOMAIN_LIMIT 1)
     [TRUSTED_PROXIES]=$TRUSTED_PROXIES [API_PORT]=$API_PORT [DASHBOARD_PORT]=$DASHBOARD_PORT
@@ -467,7 +501,7 @@ setup_platform() {
   )
   ENV_ORDER=(ROOT_DOMAIN DASHBOARD_URL POSTGRES_PASSWORD DATABASE_URL DNS_PROVIDER CLOUDFLARE_API_TOKEN
     CLOUDFLARE_ZONE_ID ACME_DIRECTORY_URL ACME_EMAIL CERT_WEEKLY_LIMIT TURN_SHARED_SECRET
-    TURN_SHARED_SECRET_PREVIOUS TURN_HOST TURN_USAGE_TOKEN API_BASE SESSION_SECRET SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_PASSWORD MAIL_FROM
+    TURN_SHARED_SECRET_PREVIOUS TURN_HOST TURN_TLS_PORT TURN_USAGE_TOKEN API_BASE SESSION_SECRET SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_PASSWORD MAIL_FROM
     ADMIN_EMAILS SUBDOMAIN_LIMIT TRUSTED_PROXIES API_PORT DASHBOARD_PORT PROXY_IP EDGE_IP EDGE_HOST EDGE_PORTS EDGE_TOKEN)
   if [ -f .env ] && [ -n "$(old POSTGRES_PASSWORD)" ] && [ "$(old POSTGRES_PASSWORD)" != "$POSTGRES_PASSWORD" ]; then
     warn "The database password changed; an existing database keeps its old one. Keep the old .env if it has data."
@@ -494,7 +528,7 @@ YAML
     rm -f docker-compose.proxy.yml
   fi
 
-  bold "8. The platform's own DNS records"
+  bold "9. The platform's own DNS records"
   local a name ip="" add=no names=("api.$ROOT_DOMAIN" "app.$ROOT_DOMAIN")
   [ "$MODE" = both ] && names+=("turn.$ROOT_DOMAIN")
   if [ "$CF_OK" = 1 ]; then
@@ -526,7 +560,7 @@ YAML
     fi
   fi
 
-  bold "9. Starting"
+  bold "10. Starting"
   run "${compose[@]}" config --quiet
   run "${compose[@]}" up -d --build "${services[@]}"
   if [ "$DRY" = 0 ]; then
@@ -594,40 +628,56 @@ setup_turn() {
   ask_required TURN_SHARED_SECRET "TURN_SHARED_SECRET" "$(old TURN_SHARED_SECRET)"
   ask_required TURN_USAGE_TOKEN "TURN_USAGE_TOKEN" "$(old TURN_USAGE_TOKEN)"
   local was_where=cloud
-  [ -n "$(old TURN_ALLOWED_PEER_IP)" ] && was_where=home
+  # TURN_ALLOWED_PEER_IP: how an earlier version's home relay is known. It is no longer used.
+  [ "$(old TURN_WHERE)" = home ] || [ -n "$(old TURN_ALLOWED_PEER_IP)" ] && was_where=home
   note "cloud: a server with its own public address (or 1:1 NAT, as AWS, Google, Oracle)."
-  note "home:  this machine is on your network behind your router, like the Nova server."
+  note "home:  this machine is on a network behind your own router."
   choose WHERE "Where is this relay" "$was_where" cloud home
-  TURN_ALLOWED_PEER_IP=""
   if [ "$WHERE" = home ]; then
     note "Your public IP and this machine's LAN IP, as PUBLIC/PRIVATE (e.g. 203.0.113.7/192.168.1.40)."
-    ask_required TURN_EXTERNAL_IP "External IP (PUBLIC/PRIVATE)" "$(old TURN_EXTERNAL_IP)"
-    note "The relay refuses every private address except the Nova server's: give its LAN IP"
-    note "(the computer Nova runs on; several, comma separated)."
-    ask_required TURN_ALLOWED_PEER_IP "Nova server's LAN IP" "$(old TURN_ALLOWED_PEER_IP)"
+    note "Stations need nothing here: the relay reaches them wherever they are."
+    while :; do
+      ask_required TURN_EXTERNAL_IP "External IP (PUBLIC/PRIVATE)" "$(old TURN_EXTERNAL_IP)"
+      [[ "$TURN_EXTERNAL_IP" == */* ]] && is_ip "${TURN_EXTERNAL_IP%%/*}" && is_ip "${TURN_EXTERNAL_IP#*/}" && break
+      [ "$INPUT_ENDED" = 1 ] && fail "\"$TURN_EXTERNAL_IP\" is not PUBLIC/PRIVATE."
+      warn "Give both addresses, with a / between them."
+    done
     note "A small port range to forward, away from the ports Windows gives Nova (49152 and up)."
     ask_required TURN_MIN_PORT "First relay port" "$(old TURN_MIN_PORT 40000)"
     ask_required TURN_MAX_PORT "Last relay port" "$(old TURN_MAX_PORT 40999)"
-    note "TURN over TLS needs its own port when 443 already goes to your proxy."
-    ask_required TURN_TLS_PORT "TLS port" "$(old TURN_TLS_PORT 5349)"
   else
     note "Machines behind 1:1 NAT see a private address on the machine and a public one"
     note "outside: give both as PUBLIC/PRIVATE. Empty if the public address is on the machine."
     ask TURN_EXTERNAL_IP "External IP (PUBLIC/PRIVATE)" "$(old TURN_EXTERNAL_IP)"
-    TURN_MIN_PORT=$(old TURN_MIN_PORT 49152); TURN_MAX_PORT=$(old TURN_MAX_PORT 65535); TURN_TLS_PORT=$(old TURN_TLS_PORT 443)
+    TURN_MIN_PORT=$(old TURN_MIN_PORT 49152); TURN_MAX_PORT=$(old TURN_MAX_PORT 65535)
   fi
   if ! [ "$TURN_MIN_PORT" -lt "$TURN_MAX_PORT" ] 2>/dev/null; then
     fail "The first relay port must be a number below the last one."
+  fi
+  # The TLS port is the platform's to say (stations are told it there): asked of its API, else
+  # read from its .env when both run from this checkout, else asked for.
+  TURN_TLS_PORT=""
+  if command -v curl >/dev/null 2>&1; then
+    TURN_TLS_PORT=$(curl -s -m 10 -K <(printf 'header = "Authorization: Bearer %s"\n' "$TURN_USAGE_TOKEN") "${API_BASE%/}/internal/turn/config" 2>/dev/null \
+      | tr -d ' ' | grep -o '"tls_port":[0-9]*' | cut -d: -f2 || true)
+  fi
+  [ -n "$TURN_TLS_PORT" ] || TURN_TLS_PORT=$(sed -n 's/^TURN_TLS_PORT=\([0-9][0-9]*\)$/\1/p' .env 2>/dev/null || true)
+  if [ -n "$TURN_TLS_PORT" ]; then
+    good "The platform says: TURN over TLS on TCP $TURN_TLS_PORT (change it there: ./setup.sh platform)."
+  else
+    warn "The platform did not say its TLS port (update it: git pull, ./setup.sh platform)."
+    note "Give the same one as there (TURN_TLS_PORT in its .env)."
+    ask_port TURN_TLS_PORT "TLS port" 5349
   fi
 
   declare -gA ENV=(
     [TURN_HOST]=$TURN_HOST [API_BASE]=$API_BASE [TURN_SHARED_SECRET]=$TURN_SHARED_SECRET
     [TURN_SHARED_SECRET_PREVIOUS]=$(old TURN_SHARED_SECRET_PREVIOUS) [TURN_USAGE_TOKEN]=$TURN_USAGE_TOKEN
-    [TURN_EXTERNAL_IP]=$TURN_EXTERNAL_IP [ROOT_DOMAIN]=$ROOT_DOMAIN [TURN_ALLOWED_PEER_IP]=$TURN_ALLOWED_PEER_IP
+    [TURN_EXTERNAL_IP]=$TURN_EXTERNAL_IP [ROOT_DOMAIN]=$ROOT_DOMAIN [TURN_WHERE]=$WHERE
     [TURN_MIN_PORT]=$TURN_MIN_PORT [TURN_MAX_PORT]=$TURN_MAX_PORT [TURN_TLS_PORT]=$TURN_TLS_PORT
   )
   ENV_ORDER=(ROOT_DOMAIN TURN_HOST API_BASE TURN_SHARED_SECRET TURN_SHARED_SECRET_PREVIOUS TURN_USAGE_TOKEN TURN_EXTERNAL_IP
-    TURN_ALLOWED_PEER_IP TURN_MIN_PORT TURN_MAX_PORT TURN_TLS_PORT)
+    TURN_WHERE TURN_MIN_PORT TURN_MAX_PORT TURN_TLS_PORT)
   write_env deploy/turn/.env
 
   local a
@@ -638,19 +688,23 @@ setup_turn() {
   # Recreated every time: the relay reads its config only as it starts.
   run docker compose -f deploy/turn/docker-compose.yml up -d --build --force-recreate
 
+  local firewall=no
+  open_ufw 3478 "$TURN_TLS_PORT/tcp" "$TURN_MIN_PORT:$TURN_MAX_PORT/udp" && firewall=done
+
   bold "Next"
   if [ "$WHERE" = home ]; then
     local lan=${TURN_EXTERNAL_IP#*/}
     note "On your router (OPNsense: Firewall > NAT > Port Forward), to $lan:"
     note "  UDP and TCP 3478"
     note "  UDP $TURN_MIN_PORT-$TURN_MAX_PORT"
-    note "  TCP $TURN_TLS_PORT (optional: TURN over TLS)"
-    note "And this machine's own firewall, if it has one: the same ports."
+    note "  TCP $TURN_TLS_PORT (TURN over TLS)"
+    [ "$firewall" = done ] || note "And this machine's own firewall, if it has one: the same ports."
     note "If your public IP changes, run ./setup.sh turn again with the new one."
   else
     note "Open on this machine's firewall (and the cloud provider's): UDP+TCP 3478,"
     note "TCP $TURN_TLS_PORT, UDP $TURN_MIN_PORT-$TURN_MAX_PORT."
   fi
+  note "Then test it from the platform's machine: ./setup.sh check"
   note "Logs: docker compose -f deploy/turn/docker-compose.yml logs -f"
 }
 
@@ -863,6 +917,18 @@ setup_check() {
       else
         bad "The API does not answer: ${compose[*]} logs api migrate"
       fi
+      bold "The audio relay"
+      note "Tried as a presenter and a station would use it, from this machine:"
+      local relay line said=0
+      relay=$("${compose[@]}" exec -T api node dist/main.js turn-check 2>&1 || true)
+      while IFS= read -r line; do
+        case "$line" in
+          "ok "*) good "${line#ok }"; said=1 ;;
+          "bad "*) bad "${line#bad }"; said=1 ;;
+        esac
+      done <<< "$relay"
+      # An older image, or settings it could not read: its own words.
+      [ "$said" = 1 ] || bad "The relay could not be tested (${relay:-no answer}). After an update: ./setup.sh platform."
       if [ -n "$(old EDGE_IP)" ]; then
         local edge_cert
         edge_cert=$("${compose[@]}" exec -T postgres psql -U nova -d nova -tAc \

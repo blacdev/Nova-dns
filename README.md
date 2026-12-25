@@ -36,11 +36,10 @@ reverse proxy such as Nginx Proxy Manager (then it opens the API and dashboard o
 containers and prints what to do next (DNS records, the proxy hosts, the TURN values, the
 line for Nova's `remote/config.json`). `./setup.sh turn` does the TURN host: on a cloud
 server (`TURN_EXTERNAL_IP=PUBLIC/PRIVATE` behind 1:1 NAT), or on your own network behind
-your router, beside Nova: then it also takes the Nova server's LAN address
-(`TURN_ALLOWED_PEER_IP`, the one private address the relay may reach; every other stays
-refused), a small port range to forward (`TURN_MIN_PORT`/`TURN_MAX_PORT`, 40000-40999 by
-default there, clear of the ports Windows gives Nova) and a TLS port off 443
-(`TURN_TLS_PORT`, 5349), and prints the port forwards to make.
+your router: then it also takes a small port range to forward
+(`TURN_MIN_PORT`/`TURN_MAX_PORT`, 40000-40999 by default there, clear of the ports Windows
+gives Nova) and prints the port forwards to make. It opens the ports in `ufw` when that is
+on. It never needs a station's address: one relay serves every station, wherever it is.
 `--dry-run` writes the files and shows the commands without starting anything. Run it
 again to change an answer; secrets are kept.
 
@@ -140,7 +139,16 @@ cp ../../.env.example .env  # TURN_SHARED_SECRET, TURN_HOST, API_BASE, TURN_USAG
 docker compose up -d
 ```
 
-Open UDP/TCP 3478, TCP 443 and UDP 49152-65535. Point `turn.ROOT_DOMAIN` at this host.
+Open UDP/TCP 3478, TCP 5349 and UDP 49152-65535. Point `turn.ROOT_DOMAIN` at this host.
+**TURN over TLS has its port set in one place, the platform** (`TURN_TLS_PORT`, 5349 by
+default): stations are told it, and `./setup.sh turn` asks for it
+(`GET /internal/turn/config`). After changing it, run `./setup.sh turn` again and change the
+router's forward. The relay needs no station's address (the older `TURN_ALLOWED_PEER_IP` is no longer
+used): a presenter and a station meet on it. A station's private address refused in its log
+(`403: Forbidden IP`) is only a browser trying every address it was given. TCP relaying is
+off, so nobody can use the relay to open connections to its own machine.
+`./setup.sh check` on the platform tries all of it: STUN, the credentials, one relay address
+to another, and the TLS port and its certificate.
 The shipper fetches `turn.ROOT_DOMAIN`'s certificate from the platform (the worker issues
 it by DNS-01) and reloads coturn (SIGUSR2); it also reports relayed bytes and sessions per
 studio.

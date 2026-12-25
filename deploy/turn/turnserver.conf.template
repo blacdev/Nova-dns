@@ -19,7 +19,14 @@ min-port=${TURN_MIN_PORT}
 max-port=${TURN_MAX_PORT}
 no-multicast-peers
 no-cli
-# Never relay into private/internal networks:
+# UDP peers only, which is all browsers and stations ask for. A TCP relay would let anyone
+# with credentials open connections from this machine to services on it (a proxy's admin page).
+no-tcp-relay
+# TLS is for browsers that can only use TCP; nothing uses DTLS, and its UDP port could be the
+# tunnel edge's.
+no-dtls
+# Never relay into private/internal networks. (coturn itself allows its own private address,
+# external-ip's second half: relay addresses reach each other there.)
 denied-peer-ip=10.0.0.0-10.255.255.255
 denied-peer-ip=172.16.0.0-172.31.255.255
 denied-peer-ip=192.168.0.0-192.168.255.255

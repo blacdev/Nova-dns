@@ -27,7 +27,7 @@ export function testConfig(over: Partial<Config> = {}): Config {
   return {
     rootDomain: "example.test", databaseUrl: "", dnsProvider: "memory", challTestSrvUrl: "",
     cloudflareApiToken: "", cloudflareZoneId: "", acmeDirectoryUrl: "", acmeEmail: "ops@example.test", acmeCaBundle: "",
-    turnSharedSecret: "turn-secret", turnSharedSecretPrevious: "", turnHost: "turn.example.test", turnUsageToken: "usage-token",
+    turnSharedSecret: "turn-secret", turnSharedSecretPrevious: "", turnHost: "turn.example.test", turnTlsPort: 5349, turnUsageToken: "usage-token",
     edgeIp: "", edgeHost: "edge.example.test:443", edgePorts: [443, 25433], edgeToken: "edge-token",
     sessionSecret: "session-secret", smtpHost: "", smtpPort: 0, smtpSecurity: "ssl", smtpUser: "", smtpPassword: "", mailFrom: "Nova <no-reply@example.test>", trustedProxies: ["127.0.0.1"],
     apiPort: 0, dashboardPort: 0, dashboardUrl: "http://app.example.test", subdomainLimit: 1, certWeeklyLimit: 50,

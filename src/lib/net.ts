@@ -1,5 +1,6 @@
 /** Address helpers: whether an address is public (the probe never reaches into private networks). */
 
+import { Resolver } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 // Two lists: with both kinds in one, Node matched public IPv6 addresses against IPv4 rules.
@@ -21,4 +22,12 @@ export function isPublicAddress(ip: string): boolean {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
   if (mapped) return !PRIVATE4.check(mapped[1], "ipv4");
   return !PRIVATE6.check(ip, "ipv6");
+}
+
+/** A and AAAA records as the public internet sees them (not this machine's own resolver). */
+export async function publicLookup(name: string): Promise<string[]> {
+  const r = new Resolver({ timeout: 3000, tries: 1 });
+  r.setServers(["1.1.1.1", "8.8.8.8"]);
+  const found = await Promise.all([r.resolve4(name).catch(() => [] as string[]), r.resolve6(name).catch(() => [] as string[])]);
+  return found.flat();
 }
